@@ -4,3 +4,6 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
+ggez = "0.10.0"
+inverse_kinematics = { path = "../inverse_kinematics" }
+nalgebra = "0.35.0"

@@ -1,32 +1,11 @@
-// #![feature(stmt_expr_attributes)]
-// #![allow(unused_variables, unused)]
-
 use nalgebra::{DMatrix, Isometry3, Matrix4, Rotation3, UnitQuaternion, Vector3, Vector6};
 
-fn main() {
-    println!("Hello, world!");
+pub const JOINT_COUNT: usize = 6;
 
-    #[rustfmt::skip]
-    let parameters = [
-        (0.0, std::f32::consts::FRAC_PI_2, 0.089159, 0.0),
-        (-0.425, 0.0, 0.0, 0.0),
-        (-0.39225, 0.0, 0.0, 0.0),
-        (0.0, std::f32::consts::FRAC_PI_2, 0.10915, 0.0),
-        (0.0, -std::f32::consts::FRAC_PI_2, 0.09465, 0.0),
-        (0.0, 0.0, 0.0823, 0.0), // (0.0, 0.0, 0.0, 0.0),
-    ];
-    let target = Isometry3::new(
-        Vector3::new(1.0, 1.0, 1.0),
-        Vector3::y() * 0.4 * std::f32::consts::PI,
-    );
-
-    let x = inverse_kinematics(&[0.0; JOINT_COUNT], &parameters, target, 500);
-    println!("{:#?}", x);
-}
-
-const JOINT_COUNT: usize = 6;
-
-fn forward(thetas: &[f32], dh_table: &[(f32, f32, f32, f32); JOINT_COUNT]) -> Vec<Matrix4<f32>> {
+pub fn forward(
+    thetas: &[f32],
+    dh_table: &[(f32, f32, f32, f32); JOINT_COUNT],
+) -> Vec<Matrix4<f32>> {
     let n = thetas.len();
     let mut transforms: Vec<Matrix4<f32>> = Vec::with_capacity(n + 1);
     let mut current = Matrix4::identity();
@@ -42,7 +21,7 @@ fn forward(thetas: &[f32], dh_table: &[(f32, f32, f32, f32); JOINT_COUNT]) -> Ve
     transforms
 }
 
-fn compute_jacobian(
+pub fn compute_jacobian(
     thetas: &[f32],
     dh_table: &[(f32, f32, f32, f32); JOINT_COUNT],
 ) -> DMatrix<f32> {
@@ -78,14 +57,14 @@ fn compute_jacobian(
     jacobian
 }
 
-fn dh_transform(a: f32, alpha: f32, d: f32, theta: f32) -> Matrix4<f32> {
+pub fn dh_transform(a: f32, alpha: f32, d: f32, theta: f32) -> Matrix4<f32> {
     Matrix4::from_axis_angle(&Vector3::z_axis(), theta)
         * Matrix4::new_translation(&Vector3::new(0.0, 0.0, d))
         * Matrix4::new_translation(&Vector3::new(a, 0.0, 0.0))
         * Matrix4::from_axis_angle(&Vector3::x_axis(), alpha)
 }
 
-fn inverse_kinematics(
+pub fn inverse_kinematics(
     current_thetas: &[f32; JOINT_COUNT],
     dh_table: &[(f32, f32, f32, f32); JOINT_COUNT],
     target: Isometry3<f32>,
@@ -118,7 +97,7 @@ fn inverse_kinematics(
     return thetas;
 }
 
-fn compute_6d_error(current_t: &Matrix4<f32>, target: &Isometry3<f32>) -> Vector6<f32> {
+pub fn compute_6d_error(current_t: &Matrix4<f32>, target: &Isometry3<f32>) -> Vector6<f32> {
     let pos_cur: Vector3<f32> = current_t.fixed_view::<3, 1>(0, 3).into_owned();
     let rot_mat = current_t.fixed_view::<3, 3>(0, 0).into_owned();
     let rot_cur = UnitQuaternion::from_rotation_matrix(&Rotation3::from_matrix_unchecked(rot_mat));
@@ -133,7 +112,7 @@ fn compute_6d_error(current_t: &Matrix4<f32>, target: &Isometry3<f32>) -> Vector
     )
 }
 
-fn dls_pseudo_inverse(jacobian: &DMatrix<f32>, lambda: f32) -> DMatrix<f32> {
+pub fn dls_pseudo_inverse(jacobian: &DMatrix<f32>, lambda: f32) -> DMatrix<f32> {
     let (rows, _cols) = jacobian.shape();
 
     let identity = DMatrix::<f32>::identity(rows, rows);
@@ -144,4 +123,31 @@ fn dls_pseudo_inverse(jacobian: &DMatrix<f32>, lambda: f32) -> DMatrix<f32> {
     let damped_inv = damped.try_inverse().expect("damped inverse");
 
     jacobian.transpose() * damped_inv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast() {
+        println!("Hello, world!");
+
+        #[rustfmt::skip]
+        let parameters = [
+            (0.0, std::f32::consts::FRAC_PI_2, 0.089159, 0.0),
+            (-0.425, 0.0, 0.0, 0.0),
+            (-0.39225, 0.0, 0.0, 0.0),
+            (0.0, std::f32::consts::FRAC_PI_2, 0.10915, 0.0),
+            (0.0, -std::f32::consts::FRAC_PI_2, 0.09465, 0.0),
+            (0.0, 0.0, 0.0823, 0.0), // (0.0, 0.0, 0.0, 0.0),
+        ];
+        let target = Isometry3::new(
+            Vector3::new(1.0, 1.0, 1.0),
+            Vector3::y() * 0.4 * std::f32::consts::PI,
+        );
+
+        let x = inverse_kinematics(&[0.0; JOINT_COUNT], &parameters, target, 500);
+        println!("{:#?}", x);
+    }
 }
