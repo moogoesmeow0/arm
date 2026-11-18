@@ -12,8 +12,8 @@ pub fn forward(
     transforms.push(current);
 
     for (i, &theta) in thetas.iter().enumerate() {
-        let (a, alpha, d, _) = dh_table[i];
-        let t_i = dh_transform(a, alpha, d, theta);
+        let (a, alpha, d, theta_offset) = dh_table[i];
+        let t_i = dh_transform(a, alpha, d, theta + theta_offset);
         current = current * t_i;
         transforms.push(current);
     }
