@@ -1,4 +1,4 @@
-use nalgebra::{DMatrix, Isometry3, Matrix4, Rotation3, UnitQuaternion, Vector3, Vector6};
+use nalgebra::{DMatrix, DVector, Isometry3, Matrix4, Rotation3, UnitQuaternion, Vector3, Vector6};
 
 pub const JOINT_COUNT: usize = 6;
 
@@ -95,6 +95,69 @@ pub fn inverse_kinematics(
     }
 
     return thetas;
+}
+
+pub fn inverse_kinematics_null_space(
+    current_thetas: &[f32; JOINT_COUNT],
+    dh_table: &[(f32, f32, f32, f32); JOINT_COUNT],
+    min_limits: &[f32; JOINT_COUNT],
+    max_limits: &[f32; JOINT_COUNT],
+    target: Isometry3<f32>,
+    max_iters: usize,
+) -> [f32; JOINT_COUNT] {
+    let mut thetas = *current_thetas;
+    let alpha = 0.5;
+    let k_secondary = 0.1; // null space avoidance weight
+
+    for _ in 0..max_iters {
+        let transforms = forward(&thetas, dh_table);
+        let error: Vector6<f32> = compute_6d_error(&transforms.last().unwrap(), &target);
+
+        let pos_err = error.fixed_rows::<3>(0).norm();
+        let rot_err = error.fixed_rows::<3>(3).norm();
+
+        if pos_err < 1.0e-4 && rot_err < 1.0e-3 {
+            break;
+        }
+
+        let jacobian = compute_jacobian(&thetas, dh_table);
+        let p_inverse = dls_pseudo_inverse(&jacobian, 0.05); // n x 6 matrxi
+
+        let delta_primary = &p_inverse * error;
+
+        let identity = DMatrix::identity(JOINT_COUNT, JOINT_COUNT);
+        let null_space = identity - (&p_inverse * &jacobian);
+
+        let grad_limits = joint_limit_cost_gradient(&thetas, min_limits, max_limits);
+        let delta_secondary = null_space * (k_secondary * grad_limits);
+
+        let delta_thetas = delta_primary + delta_secondary;
+
+        for i in 0..JOINT_COUNT {
+            thetas[i] += alpha * delta_thetas[i];
+        }
+    }
+
+    return thetas;
+}
+
+fn joint_limit_cost_gradient(
+    thetas: &[f32; JOINT_COUNT],
+    min_limits: &[f32; JOINT_COUNT],
+    max_limits: &[f32; JOINT_COUNT],
+) -> DVector<f32> {
+    let mut grad: DVector<f32> = DVector::zeros(JOINT_COUNT);
+
+    for i in 0..JOINT_COUNT {
+        let min = min_limits[i];
+        let max = max_limits[i];
+        let center = (min + max) / 2.0;
+        let range = max - min;
+
+        grad[i] = -2.0 * (thetas[i] - center) / (range * range);
+    }
+
+    grad
 }
 
 pub fn compute_6d_error(current_t: &Matrix4<f32>, target: &Isometry3<f32>) -> Vector6<f32> {
