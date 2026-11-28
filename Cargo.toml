@@ -3,4 +3,5 @@ resolver = "3"
 members = [
     "inverse_kinematics",
     "simulation",
+    "vision",
 ]

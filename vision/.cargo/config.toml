@@ -1,0 +1,3 @@
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+fp16", "-C", "linker=clang", "-C", "link-arg=-fuse-ld=/usr/bin/mold"]
+#rustflags = ["-C", "target-feature=+fp16", "-C", "linker=clang", "-C", "link-arg=-fuse-ld=/usr/bin/mold", "-Clink-arg=-Wl,--no-rosegment"]
