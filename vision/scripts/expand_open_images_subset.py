@@ -19,6 +19,9 @@ DEFAULT_SUBSET = ROOT / "vision/datasets/open-images-training-subset"
 DEFAULT_METADATA = (
     Path.home() / ".cache/arm-open-images/train-images-boxable-with-rotation.csv"
 )
+DEFAULT_CLASS_DESCRIPTIONS = (
+    Path.home() / ".cache/arm-open-images/class-descriptions-boxable.csv"
+)
 METADATA_URL = (
     "https://storage.googleapis.com/openimages/2018_04/train/"
     "train-images-boxable-with-rotation.csv"
@@ -31,11 +34,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("annotations_csv", type=Path, help="full Open Images V6 bbox CSV")
     parser.add_argument("--subset-dir", type=Path, default=DEFAULT_SUBSET)
-    parser.add_argument(
-        "--class-descriptions",
-        type=Path,
-        default=DEFAULT_SUBSET / "class-descriptions.csv",
-    )
+    parser.add_argument("--class-descriptions", type=Path)
     parser.add_argument("--metadata-csv", type=Path, default=DEFAULT_METADATA)
     parser.add_argument("--target-per-class", type=int, default=1000)
     parser.add_argument(
@@ -256,15 +255,19 @@ def write_expanded_csvs(subset_dir, source_csv, metadata_rows, metadata_fields, 
             if found_ids != new_ids:
                 raise ValueError(f"annotations missing {len(new_ids - found_ids)} selected IDs")
 
-        with attribution_path.open(newline="", encoding="utf-8") as existing, \
-             attribution_temp.open("w", newline="", encoding="utf-8") as output:
-            existing_reader = csv.DictReader(existing)
-            fields = existing_reader.fieldnames
-            if fields != metadata_fields:
-                raise ValueError("Open Images metadata and attribution CSV headers differ")
-            writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
+        with attribution_temp.open("w", newline="", encoding="utf-8") as output:
+            writer = csv.DictWriter(
+                output, fieldnames=metadata_fields, lineterminator="\n"
+            )
             writer.writeheader()
-            writer.writerows(existing_reader)
+            if attribution_path.exists():
+                with attribution_path.open(newline="", encoding="utf-8") as existing:
+                    existing_reader = csv.DictReader(existing)
+                    if existing_reader.fieldnames != metadata_fields:
+                        raise ValueError(
+                            "Open Images metadata and attribution CSV headers differ"
+                        )
+                    writer.writerows(existing_reader)
             writer.writerows(metadata_rows[image_id] for image_id in sorted(new_ids))
 
         os.replace(annotation_temp, annotations_path)
@@ -280,6 +283,26 @@ def temporary_csv_path(directory, name):
     return Path(path)
 
 
+def initialize_subset(subset_dir, annotations_path, source_csv, class_descriptions_path):
+    subset_dir.mkdir(parents=True, exist_ok=True)
+    if not annotations_path.exists():
+        with source_csv.open(newline="", encoding="utf-8") as source:
+            fields = csv.DictReader(source).fieldnames
+        if not fields:
+            raise ValueError(f"{source_csv} has no CSV header")
+        with annotations_path.open("w", newline="", encoding="utf-8") as output:
+            csv.writer(output, lineterminator="\n").writerow(fields)
+        print(f"Initialized {annotations_path} with source annotation headers.")
+
+    subset_class_descriptions = subset_dir / "class-descriptions.csv"
+    if not subset_class_descriptions.exists():
+        if not class_descriptions_path.is_file():
+            raise FileNotFoundError(
+                f"class descriptions not found: {class_descriptions_path}"
+            )
+        shutil.copyfile(class_descriptions_path, subset_class_descriptions)
+
+
 def main():
     args = parse_args()
     if args.target_per_class <= 0 or args.background_images < 0 or args.workers <= 0:
@@ -288,12 +311,24 @@ def main():
     subset_dir = args.subset_dir
     annotations_path = subset_dir / "annotations.csv"
     image_directory = subset_dir / "images"
-    if not annotations_path.is_file():
-        raise FileNotFoundError(f"existing subset annotations not found: {annotations_path}")
     if not args.annotations_csv.is_file():
         raise FileNotFoundError(f"source annotations not found: {args.annotations_csv}")
 
-    labels = load_target_labels(args.class_descriptions)
+    subset_class_descriptions = subset_dir / "class-descriptions.csv"
+    class_descriptions_path = args.class_descriptions
+    if class_descriptions_path is None:
+        class_descriptions_path = (
+            subset_class_descriptions
+            if subset_class_descriptions.is_file()
+            else DEFAULT_CLASS_DESCRIPTIONS
+        )
+    initialize_subset(
+        subset_dir,
+        annotations_path,
+        args.annotations_csv,
+        class_descriptions_path,
+    )
+    labels = load_target_labels(class_descriptions_path)
     existing_ids, existing_by_class = current_class_ids(annotations_path, labels)
     print(f"Current subset: {len(existing_ids)} images")
     for name in TARGET_CLASSES:

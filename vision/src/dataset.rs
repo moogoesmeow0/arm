@@ -8,7 +8,7 @@ use burn::data::dataset::{Dataset, DatasetError};
 use csv::{Reader, StringRecord};
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 
-use crate::{IMAGE_SIZE, OUTPUT_SIZE};
+use crate::IMAGE_SIZE;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ItemClass {
@@ -87,13 +87,13 @@ impl BoundingBox {
         }))
     }
 
-    pub(crate) fn to_model_target(self, target: &mut [f32; OUTPUT_SIZE], class: ItemClass) {
-        let offset = class.index() * 5;
-        target[offset] = 1.0;
-        target[offset + 1] = (self.x_min + self.x_max) * 0.5;
-        target[offset + 2] = (self.y_min + self.y_max) * 0.5;
-        target[offset + 3] = self.x_max - self.x_min;
-        target[offset + 4] = self.y_max - self.y_min;
+    pub(crate) fn center_size(self) -> [f32; 4] {
+        [
+            (self.x_min + self.x_max) * 0.5,
+            (self.y_min + self.y_max) * 0.5,
+            self.x_max - self.x_min,
+            self.y_max - self.y_min,
+        ]
     }
 }
 
@@ -107,13 +107,19 @@ pub struct Detection {
 #[derive(Clone, Debug)]
 pub(crate) struct ImageRecord {
     pub image_path: PathBuf,
-    pub target: [f32; OUTPUT_SIZE],
+    pub boxes: Vec<LabeledBox>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LabeledBox {
+    pub class: ItemClass,
+    pub bounding_box: BoundingBox,
 }
 
 #[derive(Clone, Debug)]
 pub struct DetectionSample {
     pub(crate) image: Vec<f32>,
-    pub(crate) target: [f32; OUTPUT_SIZE],
+    pub(crate) boxes: Vec<LabeledBox>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,7 +169,7 @@ impl OpenImagesDataset {
                 positions.insert(image_id.to_owned(), index);
                 samples.push(ImageRecord {
                     image_path: image_directory.join(format!("{image_id}.jpg")),
-                    target: [0.0; OUTPUT_SIZE],
+                    boxes: Vec::new(),
                 });
                 index
             };
@@ -177,15 +183,10 @@ impl OpenImagesDataset {
             };
 
             if let Some(bounding_box) = BoundingBox::from_open_images(&record, &coordinates)? {
-                let mut candidate = [0.0; OUTPUT_SIZE];
-                bounding_box.to_model_target(&mut candidate, class);
-                let offset = class.index() * 5;
-                if candidate[offset + 3] * candidate[offset + 4]
-                    > samples[index].target[offset + 3] * samples[index].target[offset + 4]
-                {
-                    samples[index].target =
-                        set_class_target(samples[index].target, candidate, class);
-                }
+                samples[index].boxes.push(LabeledBox {
+                    class,
+                    bounding_box,
+                });
             }
         }
 
@@ -232,26 +233,24 @@ impl Dataset<DetectionSample> for OpenImagesDataset {
                 sample.image_path.display()
             )))
         })?;
+        let (image_data, transform) = image_tensor_data(&image);
 
         Ok(DetectionSample {
-            image: image_tensor_data(&image),
-            target: sample.target,
+            image: image_data,
+            boxes: sample
+                .boxes
+                .iter()
+                .map(|item| LabeledBox {
+                    class: item.class,
+                    bounding_box: transform.to_model_box(item.bounding_box),
+                })
+                .collect(),
         })
     }
 
     fn len(&self) -> usize {
         self.samples.len()
     }
-}
-
-fn set_class_target(
-    mut target: [f32; OUTPUT_SIZE],
-    candidate: [f32; OUTPUT_SIZE],
-    class: ItemClass,
-) -> [f32; OUTPUT_SIZE] {
-    let offset = class.index() * 5;
-    target[offset..offset + 5].copy_from_slice(&candidate[offset..offset + 5]);
-    target
 }
 
 fn column(headers: &StringRecord, name: &str) -> Result<usize> {
@@ -283,23 +282,83 @@ fn read_class_ids(path: impl AsRef<Path>) -> Result<HashMap<String, ItemClass>> 
     Ok(class_ids)
 }
 
-pub(crate) fn image_tensor_data(image: &image::DynamicImage) -> Vec<f32> {
-    let resized = image.resize_exact(
-        IMAGE_SIZE as u32,
-        IMAGE_SIZE as u32,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LetterboxTransform {
+    original_width: f32,
+    original_height: f32,
+    scale_x: f32,
+    scale_y: f32,
+    pad_x: f32,
+    pad_y: f32,
+}
+
+impl LetterboxTransform {
+    pub(crate) fn to_model_box(self, bounds: BoundingBox) -> BoundingBox {
+        BoundingBox {
+            x_min: bounds.x_min * self.original_width * self.scale_x + self.pad_x,
+            y_min: bounds.y_min * self.original_height * self.scale_y + self.pad_y,
+            x_max: bounds.x_max * self.original_width * self.scale_x + self.pad_x,
+            y_max: bounds.y_max * self.original_height * self.scale_y + self.pad_y,
+        }
+    }
+
+    pub(crate) fn to_original_box(self, bounds: BoundingBox) -> BoundingBox {
+        BoundingBox {
+            x_min: ((bounds.x_min - self.pad_x) / self.scale_x).clamp(0.0, self.original_width),
+            y_min: ((bounds.y_min - self.pad_y) / self.scale_y).clamp(0.0, self.original_height),
+            x_max: ((bounds.x_max - self.pad_x) / self.scale_x).clamp(0.0, self.original_width),
+            y_max: ((bounds.y_max - self.pad_y) / self.scale_y).clamp(0.0, self.original_height),
+        }
+    }
+}
+
+pub(crate) fn image_tensor_data(image: &image::DynamicImage) -> (Vec<f32>, LetterboxTransform) {
+    let original_width = image.width() as f32;
+    let original_height = image.height() as f32;
+    let scale = (IMAGE_SIZE as f32 / original_width).min(IMAGE_SIZE as f32 / original_height);
+    let resized_width = (original_width * scale)
+        .round()
+        .clamp(1.0, IMAGE_SIZE as f32) as u32;
+    let resized_height = (original_height * scale)
+        .round()
+        .clamp(1.0, IMAGE_SIZE as f32) as u32;
+    let pad_x = (IMAGE_SIZE as u32 - resized_width) / 2;
+    let pad_y = (IMAGE_SIZE as u32 - resized_height) / 2;
+    let scale_x = resized_width as f32 / original_width;
+    let scale_y = resized_height as f32 / original_height;
+    let resized = image::imageops::resize(
+        &image.to_rgb8(),
+        resized_width,
+        resized_height,
         image::imageops::FilterType::Triangle,
     );
-    let rgb = resized.to_rgb8();
+    let mut canvas = image::RgbImage::from_pixel(
+        IMAGE_SIZE as u32,
+        IMAGE_SIZE as u32,
+        image::Rgb([114, 114, 114]),
+    );
+    image::imageops::replace(&mut canvas, &resized, pad_x as i64, pad_y as i64);
+
     let plane = IMAGE_SIZE * IMAGE_SIZE;
     let mut data = vec![0.0; 3 * plane];
 
-    for (x, y, pixel) in rgb.enumerate_pixels() {
+    for (x, y, pixel) in canvas.enumerate_pixels() {
         let offset = y as usize * IMAGE_SIZE + x as usize;
         for channel in 0..3 {
-            data[channel * plane + offset] = pixel[channel] as f32 / 255.0;
+            data[channel * plane + offset] = pixel[channel] as f32;
         }
     }
-    data
+    (
+        data,
+        LetterboxTransform {
+            original_width,
+            original_height,
+            scale_x,
+            scale_y,
+            pad_x: pad_x as f32,
+            pad_y: pad_y as f32,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -322,16 +381,15 @@ mod tests {
     }
 
     #[test]
-    fn box_target_uses_center_and_size() {
-        let mut target = [0.0; OUTPUT_SIZE];
-        BoundingBox {
+    fn box_converts_to_center_and_size() {
+        let target = BoundingBox {
             x_min: 0.2,
             y_min: 0.1,
             x_max: 0.8,
             y_max: 0.5,
         }
-        .to_model_target(&mut target, ItemClass::Bowl);
-        assert_eq!(&target[10..15], &[1.0, 0.5, 0.3, 0.6, 0.4]);
+        .center_size();
+        assert_eq!(target, [0.5, 0.3, 0.6, 0.4]);
     }
 
     #[test]
@@ -351,6 +409,7 @@ mod tests {
             &annotations,
             "ImageID,Source,LabelName,Confidence,XMin,XMax,YMin,YMax\n\
              image-a,x,/cup,1,0.1,0.7,0.2,0.8\n\
+             image-a,x,/cup,1,0.7,0.9,0.1,0.3\n\
              image-a,x,/plate,1,0.2,0.9,0.1,0.5\n\
              image-b,x,/other,1,0.0,1.0,0.0,1.0\n",
         )
@@ -366,20 +425,38 @@ mod tests {
         let dataset = result.unwrap();
 
         assert_eq!(dataset.len(), 2);
-        let expected_cup = [1.0, 0.4, 0.5, 0.6, 0.6];
-        let expected_plate = [1.0, 0.55, 0.3, 0.7, 0.4];
-        assert!(
-            dataset.samples[0].target[0..5]
+        assert_eq!(dataset.samples[0].boxes.len(), 3);
+        assert_eq!(
+            dataset.samples[0]
+                .boxes
                 .iter()
-                .zip(expected_cup)
-                .all(|(actual, expected)| (actual - expected).abs() < 1e-6)
+                .filter(|item| item.class == ItemClass::Cup)
+                .count(),
+            2
         );
-        assert!(
-            dataset.samples[0].target[5..10]
-                .iter()
-                .zip(expected_plate)
-                .all(|(actual, expected)| (actual - expected).abs() < 1e-6)
-        );
-        assert_eq!(&dataset.samples[1].target, &[0.0; OUTPUT_SIZE]);
+        assert!(dataset.samples[1].boxes.is_empty());
+    }
+
+    #[test]
+    fn letterbox_preserves_aspect_ratio_and_round_trips_boxes() {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            800,
+            400,
+            image::Rgb([12, 34, 56]),
+        ));
+        let (pixels, transform) = image_tensor_data(&image);
+        assert_eq!(pixels.len(), 3 * IMAGE_SIZE * IMAGE_SIZE);
+        assert_eq!(pixels[0], 114.0);
+        assert_eq!(pixels[IMAGE_SIZE * (IMAGE_SIZE / 4)], 12.0);
+        let original = BoundingBox {
+            x_min: 0.1,
+            y_min: 0.2,
+            x_max: 0.8,
+            y_max: 0.9,
+        };
+        let mapped = transform.to_model_box(original);
+        let restored = transform.to_original_box(mapped);
+        assert!((restored.x_min - original.x_min * 800.0).abs() < 1e-3);
+        assert!((restored.y_min - original.y_min * 400.0).abs() < 1e-3);
     }
 }
