@@ -1,2 +1,9 @@
 model.training/
 model.bpk
+*.training
+*.training/
+*.bpk
+**/*.bpk
+**/*.log
+*.png
+*.jpg
