@@ -1,0 +1,10 @@
+[package]
+name = "robot_control"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+nalgebra = "0.35.0"
+vision = { path = "../vision" }
