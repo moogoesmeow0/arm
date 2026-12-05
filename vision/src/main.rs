@@ -7,7 +7,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use burn::{module::Module, tensor::Device};
 use image::ImageReader;
-use vision::{DetectionModel, OpenImagesDataset, annotate_frame, detect_frame, train_open_images};
+use vision::{
+    DetectionModel, OpenImagesDataset, annotate_frame, detect_frame, evaluate_open_images,
+    train_open_images,
+};
 
 fn main() {
     if let Err(error) = run() {
@@ -97,20 +100,47 @@ fn run() -> Result<()> {
                     format!("failed to save annotated image {}", output_path.display())
                 })?;
             println!("Annotated image saved to {}", output_path.display());
-            println!(
-                "
-            ItemClass::Cup => image::Rgb([255, 64, 64]),
-            ItemClass::Plate => image::Rgb([64, 255, 64]),
-            ItemClass::Bowl => image::Rgb([64, 128, 255]),
-            ItemClass::Face => image::Rgb([255, 220, 32]),
-            "
-            );
             Ok(())
+        }
+        Some("evaluate") => {
+            let image_directory = required_arg(&mut args, "image directory")?;
+            let annotations = required_arg(&mut args, "Open Images annotations CSV")?;
+            let class_descriptions = required_arg(&mut args, "class descriptions CSV")?;
+            let checkpoint = required_arg(&mut args, "checkpoint path")?;
+            let max_images = args
+                .next()
+                .map(|value| value.parse())
+                .transpose()
+                .context("max-images must be a positive integer")?
+                .unwrap_or(10_000);
+            let max_eval_images = args
+                .next()
+                .map(|value| value.parse())
+                .transpose()
+                .context("max-eval-images must be a positive integer")?
+                .unwrap_or(1_000);
+            if args.next().is_some() {
+                bail!("unexpected extra arguments");
+            }
+            let dataset = OpenImagesDataset::load(
+                image_directory,
+                annotations,
+                class_descriptions,
+                max_images,
+            )?;
+            println!("loaded {} annotated images", dataset.len());
+            let device = Device::flex();
+            let model = DetectionModel::new(&device)
+                .try_load_file(checkpoint)
+                .context("failed to load Burn checkpoint")?;
+            evaluate_open_images(&model, &dataset, max_eval_images)
         }
         _ => {
             bail!(
                 "usage:\n  vision train <image-dir> <annotations.csv> \
                  <class-descriptions.csv> <checkpoint> [epochs] [max-images]\n  \
+                 vision evaluate <image-dir> <annotations.csv> <class-descriptions.csv> \
+                 <checkpoint> [max-images] [max-eval-images-per-split]\n  \
                  vision detect <image-file> <checkpoint> [output-image] \
                  [confidence-threshold]"
             )
