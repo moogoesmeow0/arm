@@ -6,8 +6,9 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0"
 burn = { version = "0.22.1", default-features = false, features = ["std", "wgpu"] }
-ggez = "0.10.0"
+ggez = { version = "0.10.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+minifb = "0.28"
 inverse_kinematics = { path = "../inverse_kinematics" }
 nalgebra = "0.35.0"
 robot_control = { path = "../robot_control" }
