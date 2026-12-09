@@ -5,4 +5,5 @@ members = [
     "simulation",
     "vision",
     "robot_control",
+    "real",
 ]

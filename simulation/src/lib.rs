@@ -109,7 +109,7 @@ impl ArmControl for SimArm {
     }
 }
 
-fn transform_to_pose(transform: nalgebra::Matrix4<f32>) -> Isometry3<f32> {
+pub fn transform_to_pose(transform: nalgebra::Matrix4<f32>) -> Isometry3<f32> {
     let rotation =
         Rotation3::from_matrix_unchecked(transform.fixed_view::<3, 3>(0, 0).into_owned());
     Isometry3::from_parts(
